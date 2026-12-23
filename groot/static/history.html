@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>G.R.O.O.T. History</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img class="logo" src="/static/taylors_logo.png" alt="Taylor's University"
+           onerror="this.outerHTML='<span class=&quot;logo-text&quot;>TAYLOR&#39;S</span>'">
+      <div>
+        <h1>G.R.O.O.T.</h1>
+        <small>Daily history</small>
+      </div>
+    </div>
+    <nav>
+      <a href="/dashboard">Dashboard</a>
+      <a class="active" href="/history">History</a>
+      <a href="/photos">Photos</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="controls">
+      <select id="sensor">
+        <option value="temperature">Temperature</option>
+        <option value="humidity">Humidity</option>
+        <option value="battery_pct">Battery (%)</option>
+        <option value="solar_watt">Solar power (W)</option>
+        <option value="tds">TDS level</option>
+        <option value="water_level">Water level</option>
+        <option value="water_temp">Water temperature</option>
+      </select>
+      <select id="range">
+        <option value="7">Last 7 days</option>
+        <option value="day" selected>One day (by hour)</option>
+        <option value="30">Last 30 days</option>
+      </select>
+      <input type="date" id="date" style="display:none">
+    </div>
+
+    <div class="card">
+      <div class="label" id="chart-title">Daily average</div>
+      <div id="legend" class="legend-row"></div>
+      <svg class="chart" id="chart" viewBox="0 0 900 320" preserveAspectRatio="xMidYMid meet"></svg>
+      <div id="no-data" class="time" style="display:none">No data for this sensor yet.</div>
+    </div>
+
+    <!-- one table for the selected sensor -->
+    <div id="tables"></div>
+  </main>
+
+  <script src="/static/history.js"></script>
+</body>
+</html>
