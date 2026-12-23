@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>G.R.O.O.T. Photos</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img class="logo" src="/static/taylors_logo.png" alt="Taylor's University"
+           onerror="this.outerHTML='<span class=&quot;logo-text&quot;>TAYLOR&#39;S</span>'">
+      <div>
+        <h1>G.R.O.O.T.</h1>
+        <small>Photo archive</small>
+      </div>
+    </div>
+    <nav>
+      <a href="/dashboard">Dashboard</a>
+      <a href="/history">History</a>
+      <a class="active" href="/photos">Photos</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="status" id="count">Loading...</div>
+    <div class="photo-columns" id="columns"></div>
+  </main>
+
+  <script src="/static/photos.js"></script>
+</body>
+</html>

@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>G.R.O.O.T. Dashboard</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img class="logo" src="/static/taylors_logo.png" alt="Taylor's University"
+           onerror="this.outerHTML='<span class=&quot;logo-text&quot;>TAYLOR&#39;S</span>'">
+      <div>
+        <h1>G.R.O.O.T.</h1>
+        <small>AI-Powered Garden Resource Optimization and Observation Technology</small>
+      </div>
+    </div>
+    <nav>
+      <a class="active" href="/dashboard">Dashboard</a>
+      <a href="/history">History</a>
+      <a href="/photos">Photos</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="page">
+      <!-- common sensors: whole system -->
+      <section class="card common">
+        <div class="status-row">
+          <div class="status-left">
+            <div class="cam-status main" id="esp-status" title="ESP32-S3: waiting">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <rect x="7" y="7" width="10" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/>
+                <path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+              <span id="esp-text">ESP32-S3: waiting</span>
+            </div>
+            <div class="cam-status main" id="cam-status" title="Camera: waiting">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <path d="M3 7h4l2-2h6l2 2h4v12H3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+                <circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/>
+              </svg>
+              <span id="cam-text">Camera: waiting</span>
+            </div>
+          </div>
+        </div>
+        <div class="alerts-list" id="alerts-list" hidden></div>
+        <div class="grid" id="system-cards"></div>
+
+      </section>
+
+      <!-- one box per level; Level 3 is the top one, like the base -->
+      <section class="card level" data-level="3">
+        <div class="level-head"><span class="label">Level 3</span><span class="tag"></span></div>
+        <div class="level-body">
+          <div class="level-values"></div>
+          <div class="level-photo"></div>
+        </div>
+      </section>
+      <section class="card level" data-level="2">
+        <div class="level-head"><span class="label">Level 2</span><span class="tag"></span></div>
+        <div class="level-body">
+          <div class="level-values"></div>
+          <div class="level-photo"></div>
+        </div>
+      </section>
+      <section class="card level" data-level="1">
+        <div class="level-head"><span class="label">Level 1</span><span class="tag"></span></div>
+        <div class="level-body">
+          <div class="level-values"></div>
+          <div class="level-photo"></div>
+        </div>
+      </section>
+
+      <!-- minimal side view of the base; the lit level is where the camera is -->
+      <aside class="card base-card">
+        <svg class="base-svg" viewBox="0 0 220 600" role="img" aria-label="Hydroponic base, side view">
+          <!-- solar panel -->
+          <rect x="25" y="8" width="130" height="18" rx="2"/>
+          <!-- pipes -->
+          <path d="M52 26V540M72 26V540M128 26V540M148 26V540"/>
+          <!-- levels -->
+          <g class="lvl" data-level="3">
+            <rect x="40" y="120" width="120" height="70"/>
+            <text x="32" y="161" class="num">3</text>
+          </g>
+          <g class="lvl" data-level="2">
+            <rect x="40" y="270" width="120" height="70"/>
+            <text x="32" y="311" class="num">2</text>
+          </g>
+          <g class="lvl" data-level="1">
+            <rect x="40" y="420" width="120" height="70"/>
+            <text x="32" y="461" class="num">1</text>
+          </g>
+          <!-- base -->
+          <path d="M15 540H175M30 540V570M165 540V570" class="base"/>
+          <!-- the camera rides on the leadscrew on the right (not drawn) -->
+          <path d="M200 16V572" class="screw"/>
+        </svg>
+        <div id="cam-caption" class="time">Waiting for camera position...</div>
+        <div id="lead-pos" class="lead-pos">Lead screw: --</div>
+      </aside>
+    </div>
+  </main>
+
+  <script src="/static/dashboard.js"></script>
+</body>
+</html>
