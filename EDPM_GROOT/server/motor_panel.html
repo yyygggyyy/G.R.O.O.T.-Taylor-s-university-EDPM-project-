@@ -1,0 +1,82 @@
+<!-- Lead screw control panel. Drop this into the existing dashboard page.
+     Talks to /motor/cmd and /motor/status (see motor_routes.py). Same origin, no CORS needed. -->
+<style>
+  #motor-panel { font-family: sans-serif; max-width: 460px; padding: 12px; border: 1px solid #ccc; border-radius: 10px; text-align: center; }
+  #motor-panel button { font-size: 16px; padding: 12px 16px; margin: 4px; border: 0; border-radius: 8px; color: #fff; background: #2a7; }
+  #motor-panel button:disabled { background: #aaa; cursor: not-allowed; }
+  #motor-panel .motor-stop { background: #e90; }
+  #motor-panel .motor-estop { background: #c00; font-size: 22px; font-weight: bold; padding: 18px 26px; }
+  #motor-panel .motor-reset { background: #555; }
+  #motor-panel #motor-state { font-family: monospace; text-align: left; background: #f3f3f3; padding: 8px; border-radius: 8px; white-space: pre; }
+  #motor-panel #motor-msg { min-height: 1.2em; color: #c00; }
+</style>
+
+<div id="motor-panel">
+  <h3>Lead screw</h3>
+  <div>
+    <button id="motor-up">+10 cm UP</button>
+    <button id="motor-down">-10 cm DOWN</button>
+  </div>
+  <div><button class="motor-stop" id="motor-stop">STOP</button></div>
+  <div><button class="motor-estop" id="motor-estop">EMERGENCY STOP</button></div>
+  <div><button class="motor-reset" id="motor-reset">RESET E-STOP</button></div>
+  <div id="motor-msg"></div>
+  <pre id="motor-state">connecting...</pre>
+</div>
+
+<script>
+(function () {
+  // Same token the standalone /motor/ui page uses
+  let token = sessionStorage.getItem('ctok');
+  if (!token) {
+    token = prompt('Control token:');
+    if (token) sessionStorage.setItem('ctok', token);
+  }
+
+  const $ = id => document.getElementById(id);
+  const msg = text => { $('motor-msg').textContent = text || ''; };
+
+  async function send(action) {
+    msg('');
+    try {
+      const r = await fetch('/motor/cmd', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'x-control-token': token},
+        body: JSON.stringify({action: action})
+      });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        msg('Refused: ' + (j.detail || r.status));
+      }
+    } catch (e) {
+      msg('Network error: ' + e.message);
+    }
+    refresh();
+  }
+
+  async function refresh() {
+    try {
+      const r = await fetch('/motor/status', {headers: {'x-control-token': token}});
+      if (!r.ok) { $('motor-state').textContent = 'status HTTP ' + r.status; return; }
+      const s = await r.json();
+      $('motor-state').textContent = JSON.stringify(s, null, 2);
+
+      const canMove = s.online && !s.moving && !s.estop;
+      $('motor-up').disabled = !canMove;
+      $('motor-down').disabled = !canMove;
+      $('motor-reset').disabled = !s.estop;
+    } catch (e) {
+      $('motor-state').textContent = 'status unavailable';
+    }
+  }
+
+  $('motor-up').onclick = () => send('up10');
+  $('motor-down').onclick = () => send('down10');
+  $('motor-stop').onclick = () => send('stop');
+  $('motor-estop').onclick = () => send('estop');
+  $('motor-reset').onclick = () => send('reset');
+
+  setInterval(refresh, 1000);
+  refresh();
+})();
+</script>
