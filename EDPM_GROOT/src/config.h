@@ -34,8 +34,8 @@
 #define WATER_LEVEL_PIN 7
 
 // ---- Endstop limit switches (digital, other leg to GND, internal pull-up) ----
-#define ENDSTOP_TOP_PIN     2    // top of the rail (moved from GPIO10 to free it for the battery)
-#define ENDSTOP_BOTTOM_PIN  40   // bottom of the rail
+#define ENDSTOP_TOP_PIN     40    // top of the rail (moved from GPIO10 to free it for the battery)
+#define ENDSTOP_BOTTOM_PIN  2   // bottom of the rail
 // Level the pin has when a switch is PRESSED. LOW = switch closes to GND (default).
 // If serial 'p' shows endstop = 1 while released, change this to HIGH.
 #define ENDSTOP_PRESSED_LEVEL LOW
@@ -50,7 +50,7 @@
 #define RING_CAPACITY      1440      // 30 s records kept while offline (12 hours)
 #define BACKLOG_PER_CYCLE  5         // old records sent per cycle, so the backlog clears
 #define UPLOAD_BUDGET_MS   8000UL    // no new backlog record is started after this much time in one upload
-#define HTTP_TIMEOUT_MS    4000UL
+#define HTTP_TIMEOUT_MS    10000UL   // was 4000. Slow replies on a weak WiFi link get more time. Blocks loop() while waiting
 #define WIFI_RETRY_MS      30000UL
 
 // ---- Sensor power switching: TDS and water level are powered only around the sampling window ----
@@ -115,7 +115,7 @@
 #define ESTOP_PRESSED_LEVEL HIGH    // NC: pressed opens the circuit, so the pin is pulled HIGH
 
 // ---- Motor control from the VM ----
-#define MOTOR_POLL_ENABLED 0        // 0 = no live polling. Position is reported with the 30 s status upload instead
+#define MOTOR_POLL_ENABLED 1        // 1 = poll the VM every MOTOR_POLL_MS for dashboard commands and the demonstration. 0 = no polling
 #define MOTOR_POLL_MS      300UL
 #define MOTOR_POLL_URL     "http://groot-g8.malaysiawest.cloudapp.azure.com:8000/motor/poll"
 
@@ -123,3 +123,6 @@
 #define PUMP_PIN           21      // MOSFET gate
 #define PUMP_PWM_HZ        5000    // PWM frequency
 #define PUMP_PWM_BITS      8       // duty resolution, 0-255
+// Dashboard on/off: the board asks the VM every PUMP_POLL_MS and sets the pump to match (on = 100 %, off = 0 %)
+#define PUMP_POLL_MS       5000UL
+#define PUMP_POLL_URL      "http://groot-g8.malaysiawest.cloudapp.azure.com:8000/pump/poll"

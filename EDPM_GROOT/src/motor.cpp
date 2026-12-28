@@ -24,7 +24,7 @@ static volatile HomeState s_home = HOME_NONE;
 
 // Level sequence (runs in loop() via motorService, not in the motor task)
 static bool seqActive = false;
-static bool seqDwelling = false;
+static volatile bool seqDwelling = false;   // read by the motor task, written from loop()
 static int seqIdx = 0;
 static unsigned long seqDwellStart = 0;
 static const int SEQ_ORDER[] = {0, 1, 2, 0};   // level indexes: 1 -> 2 -> 3 -> back to 1
@@ -106,10 +106,12 @@ static void motorTask(void *) {
     if (blocked || dir == 0) {
       s_run = false;                    // no more steps
       s_moving = false;
-      s_target = s_pos;                 // stop here and keep holding
+      s_target = s_pos;                 // stop here
       wasRunning = false;
-      // Resting on the bottom switch (camera on the coupler): cut the coil current
-      if (!s_estop && s_home == HOME_OK && bottomLimit()) setDriver(false);
+      // Move finished: cut the coil current so the motor doesn't draw holding power between moves.
+      // Kept on while the level sequence dwells, so the camera stays still for its shot.
+      // The driver is re-enabled automatically when the next move starts.
+      if (!s_estop && s_home == HOME_OK && !seqDwelling) setDriver(false);
       vTaskDelay(pdMS_TO_TICKS(10));
       continue;
     }
@@ -158,9 +160,11 @@ void motorInit() {
   pinMode(ENDSTOP_TOP_PIN, INPUT_PULLUP);
   pinMode(ENDSTOP_BOTTOM_PIN, INPUT_PULLUP);
   pinMode(ESTOP_PIN, INPUT_PULLUP);
+  // Start with the driver DISABLED. Enabling it at boot held the coils energised until homing finished,
+  // so a reboot before homing drew holding current all the time. The motor task enables it when a move starts.
   pinMode(ENA_PIN, OUTPUT);
-  drvEnabled = false;                   // force setDriver(true) to write the enable level
-  setDriver(true);
+  digitalWrite(ENA_PIN, !ENA_ENABLE_LEVEL);
+  drvEnabled = false;
 
   // 1 MHz timer (80 MHz / 80), alarm every STEP_TICK_US
   stepTimer = timerBegin(0, 80, true);

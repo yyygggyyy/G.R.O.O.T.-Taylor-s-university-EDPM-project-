@@ -43,6 +43,10 @@
 #include <esp_task_wdt.h>
 #include <esp_system.h>
 #include <sys/time.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "sdkconfig.h"
 #if CONFIG_PM_ENABLE
 #include "esp_pm.h"
@@ -103,8 +107,8 @@ static Debounced dbBottom = {0, 0, 0};
 
 int lastEndstopTop = -1;
 int lastEndstopBottom = -1;
-bool limitTopHit = false;      // top switch closed since the last status upload
-bool limitBottomHit = false;   // bottom switch closed since the last status upload
+volatile bool limitTopHit = false;      // top switch closed since the last status upload (set in loop, cleared by the upload task)
+volatile bool limitBottomHit = false;   // bottom switch closed since the last status upload
 
 // ---------- helpers ----------
 
@@ -179,7 +183,12 @@ static uint32_t loadBootCount() {
 
 // ---------- ring buffer ----------
 
+// The sampling loop pushes records and the upload task reads and pops them, so every access takes ringMutex.
+static SemaphoreHandle_t ringMutex = nullptr;
+static TaskHandle_t uploadTaskHandle = nullptr;   // notified by recordTick() when a record is ready
+
 static void ringInit() {
+  ringMutex = xSemaphoreCreateMutex();
   size_t bytes = sizeof(Reading) * RING_CAPACITY;
   bool psram = psramFound();
   ring = (Reading *)(psram ? ps_malloc(bytes) : malloc(bytes));
@@ -189,6 +198,7 @@ static void ringInit() {
 
 static void ringPush(const Reading &r) {
   if (!ring) return;
+  xSemaphoreTake(ringMutex, portMAX_DELAY);
   int idx = (ringHead + ringCount) % RING_CAPACITY;
   if (ringCount == RING_CAPACITY) {          // full: drop the oldest record
     ringHead = (ringHead + 1) % RING_CAPACITY;
@@ -197,18 +207,89 @@ static void ringPush(const Reading &r) {
     ringCount++;
   }
   ring[idx] = r;
+  xSemaphoreGive(ringMutex);
 }
 
-static void ringPop() {
-  ringHead = (ringHead + 1) % RING_CAPACITY;
-  ringCount--;
+static int ringSize() {
+  xSemaphoreTake(ringMutex, portMAX_DELAY);
+  int n = ringCount;
+  xSemaphoreGive(ringMutex);
+  return n;
+}
+
+// Copies the oldest record without removing it. Returns false if the buffer is empty.
+// 'dropped' is the drop counter at that moment, to pass to ringPopPeeked().
+static bool ringPeek(Reading &out, unsigned long &dropped) {
+  bool ok = false;
+  xSemaphoreTake(ringMutex, portMAX_DELAY);
+  if (ringCount > 0) {
+    out = ring[ringHead];
+    dropped = ringDropped;
+    ok = true;
+  }
+  xSemaphoreGive(ringMutex);
+  return ok;
+}
+
+// Removes the record that ringPeek() returned, after it was sent. If the buffer dropped its oldest
+// record while the upload ran, that record is already gone and the head is a different (unsent) one: remove nothing.
+static void ringPopPeeked(unsigned long droppedAtPeek) {
+  xSemaphoreTake(ringMutex, portMAX_DELAY);
+  if (ringDropped == droppedAtPeek && ringCount > 0) {
+    ringHead = (ringHead + 1) % RING_CAPACITY;
+    ringCount--;
+  }
+  xSemaphoreGive(ringMutex);
 }
 
 // ---------- WiFi ----------
 
+// Logs every WiFi disconnect with its reason code, so a dropout says why it happened.
+// Common codes: 15 = 4-way handshake timeout, 23 = 802.1X (enterprise) auth failed,
+// 201 = AP not found, 202 = auth failed, 203 = association failed, 8 = left the network.
+static void wifiEvent(arduino_event_t *event) {
+  if (event->event_id == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    Serial.printf("WiFi: disconnected, reason %d\n", event->event_info.wifi_sta_disconnected.reason);
+  } else if (event->event_id == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+    Serial.println("WiFi: got IP");
+  }
+}
+
+// One-time scan at boot: lists every network the ESP can hear with its signal strength,
+// so we can see how strong the target network is from where the board sits.
+static void wifiScanOnce() {
+  static bool done = false;
+  // Wait 8 s after boot: output printed in the first moments is lost while the USB serial port is re-enumerating
+  if (done || millis() < 8000) return;
+  done = true;
+  Serial.println("WiFi scan: starting");
+  WiFi.disconnect(false, false);  // the radio can't scan while a connection attempt is running; keep the radio on
+  delay(200);
+  int n = WiFi.scanNetworks();
+  Serial.printf("WiFi scan: %d networks found\n", n);
+  for (int i = 0; i < n; i++) {
+    int ch = WiFi.channel(i);
+    Serial.printf("  %-32s RSSI %4d dBm  ch %2d  %s  enc %d%s\n",
+                  WiFi.SSID(i).c_str(), WiFi.RSSI(i), ch,
+                  ch <= 14 ? "2.4GHz" : "5GHz",
+                  (int)WiFi.encryptionType(i),
+                  WiFi.SSID(i) == WIFI_SSID ? "  <-- target" : "");
+  }
+  WiFi.scanDelete();
+}
+
 static void wifiStart() {
+  static bool eventsRegistered = false;
+  if (!eventsRegistered) {
+    WiFi.onEvent(wifiEvent);
+    eventsRegistered = true;
+  }
   Serial.printf("WiFi: connecting to '%s'\n", WIFI_SSID);
   WiFi.mode(WIFI_STA);
+  wifiScanOnce();
+  // Clear any attempt that is still stuck in "connecting" from the last try, otherwise begin() is refused.
+  // false = keep the radio on (true would switch WiFi off)
+  WiFi.disconnect(false, false);
   WiFi.setSleep(WIFI_PS_MIN_MODEM);   // modem-sleep: radio off between beacons, stays associated
 #if WIFI_ENTERPRISE
   WiFi.begin(WIFI_SSID, WPA2_AUTH_PEAP, WIFI_EAP_IDENTITY, WIFI_EAP_USERNAME, WIFI_EAP_PASSWORD);
@@ -243,6 +324,7 @@ static int postSensor(HTTPClient &http, const char *sensor, const String &valueT
   body += "}";
   esp_task_wdt_reset();
   int code = http.POST(body);
+  vTaskDelay(pdMS_TO_TICKS(1));   // let the idle task run so the task watchdog stays happy
   // Returns the HTTP code (negative on connection error). Non-2xx responses are logged.
   if (code < 200 || code >= 300) Serial.printf("  POST %s failed: HTTP %d, body %s\n", sensor, code, body.c_str());
   return code;
@@ -258,15 +340,23 @@ static int sendProblem(const char *sensor, const char *message) {
   http.addHeader("x-api-key", API_KEY);
   String body = String("{\"sensor\":\"") + sensor + "\",\"message\":\"" + message + "\"}";
   int code = http.POST(body);
+  vTaskDelay(pdMS_TO_TICKS(1));   // let the idle task run so the task watchdog stays happy
   if (code < 0) Serial.printf("  alert send failed: %d\n", code);
   http.end();
   return code;
 }
 
-// Alert only when online, so a WiFi outage doesn't block the sampling loop.
+// Alerts are queued and sent by the upload task, so a slow server never blocks sampling.
+struct AlertMsg { char sensor[24]; char message[64]; };
+static QueueHandle_t alertQueue = nullptr;
+
 static void alertNow(const char *sensor, const char *message) {
   Serial.printf("%-12s: %s\n", sensor, message);
-  if (online()) sendProblem(sensor, message);
+  if (!alertQueue) return;
+  AlertMsg a;
+  snprintf(a.sensor, sizeof a.sensor, "%s", sensor);
+  snprintf(a.message, sizeof a.message, "%s", message);
+  xQueueSend(alertQueue, &a, 0);   // queue full: drop it (already printed above)
 }
 
 static void alertIfMissing(const char *sensor, float value) {
@@ -370,9 +460,12 @@ static void uploadPending() {
 
   unsigned long started = millis();
   int sent = 0;
-  while (ringCount > 0 && sent < BACKLOG_PER_CYCLE && millis() - started < UPLOAD_BUDGET_MS) {
-    if (!sendRecord(http, ring[ringHead])) break;   // server or link problem: keep it, try next cycle
-    ringPop();
+  while (sent < BACKLOG_PER_CYCLE && millis() - started < UPLOAD_BUDGET_MS) {
+    Reading r;
+    unsigned long dropped = 0;
+    if (!ringPeek(r, dropped)) break;               // buffer empty
+    if (!sendRecord(http, r)) break;                // server or link problem: keep it, try next cycle
+    ringPopPeeked(dropped);
     sent++;
   }
   if (!timeValid()) {
@@ -381,7 +474,77 @@ static void uploadPending() {
   if (timeValid()) sendStatus(http);
   http.end();
 
-  if (sent > 0 && ringCount > 0) Serial.printf("  %d record(s) still waiting to be sent\n", ringCount);
+  int waiting = ringSize();
+  if (sent > 0 && waiting > 0) Serial.printf("  %d record(s) still waiting to be sent\n", waiting);
+}
+
+// ---------- pump (on/off from the dashboard) ----------
+
+// Asks the VM whether the pump should run, and reports the current speed. Runs from the upload task,
+// every PUMP_POLL_MS. The pump is set only when the answer differs, so a manual speed from serial
+// stays until the next dashboard change.
+static void pollPumpServer() {
+  static unsigned long lastPollMs = 0;
+  static bool firstPoll = true;
+  unsigned long now = millis();
+  if (!firstPoll && now - lastPollMs < PUMP_POLL_MS) return;
+  firstPoll = false;
+  lastPollMs = now;
+  if (!online()) return;
+
+  String url = String(PUMP_POLL_URL) + "?percent=" + String(pumpGetPercent());
+  HTTPClient http;
+  http.begin(url);
+  http.setTimeout(3000);
+  http.addHeader("x-api-key", API_KEY);
+  int code = http.GET();
+  if (code == 200) {
+    JsonDocument doc;
+    if (deserializeJson(doc, http.getString()) == DeserializationError::Ok) {
+      int want = (doc["on"] | false) ? 100 : 0;
+      if (want != pumpGetPercent()) pumpSetPercent(want);
+    }
+  } else {
+    Serial.printf("pump poll failed: HTTP %d\n", code);
+  }
+  http.end();
+}
+
+// ---------- upload task ----------
+
+// Level report: "Camera located at level N" / "... at base". Sent when the camera is still and homed,
+// and only when the level changes. The change is remembered only after the VM accepts it, so a failed send is retried.
+static void levelReportService() {
+  static int lastReportedLevel = -2;   // -2 = nothing sent yet
+  if (motorIsMoving() || !motorIsHomed() || !online()) return;
+  int lvl = motorLevel();              // 1..3, or 0 = base (between levels)
+  if (lvl == lastReportedLevel) return;
+  char msg[48];
+  if (lvl == 0) snprintf(msg, sizeof msg, "Camera located at base");
+  else          snprintf(msg, sizeof msg, "Camera located at level %d", lvl);
+  int code = sendProblem("lead_screw", msg);
+  Serial.printf("lead: %s (HTTP %d)\n", msg, code);
+  if (code >= 200 && code < 300) lastReportedLevel = lvl;
+}
+
+// Sends queued alerts. Alerts raised while offline are dropped, as before.
+static void drainAlerts() {
+  AlertMsg a;
+  while (alertQueue && xQueueReceive(alertQueue, &a, 0) == pdTRUE) {
+    if (online()) sendProblem(a.sensor, a.message);
+  }
+}
+
+// All network work runs here, so loop() (sampling, motor, endstops) never waits on HTTP.
+// Woken by recordTick() when a record is ready, and every second for alerts and level reports.
+static void uploadTask(void *) {
+  for (;;) {
+    uint32_t records = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+    drainAlerts();
+    levelReportService();
+    pollPumpServer();
+    if (records > 0) uploadPending();
+  }
 }
 
 // ---------- sensor readers ----------
@@ -567,7 +730,8 @@ static void pollMotorServer() {
 
   String url = String(MOTOR_POLL_URL) + "?pos_mm=" + String(motorPositionMm(), 1) +
                "&top=" + (int)top + "&bottom=" + (int)bottom + "&btn=" + btn +
-               "&moving=" + (motorIsMoving() ? 1 : 0);
+               "&moving=" + (motorIsMoving() ? 1 : 0) +
+               "&homed=" + (motorIsHomed() ? 1 : 0);
 
   HTTPClient http;
   http.begin(url);
@@ -593,6 +757,9 @@ static void pollMotorServer() {
         else if (strcmp(cmd, "down10") == 0) motorRequestMove(-MOVE_STEP_MM);
         else if (strcmp(cmd, "stop") == 0)   motorStop();
         else if (strcmp(cmd, "zero") == 0)   motorSetZeroHere();
+        else if (strcmp(cmd, "level1") == 0) motorGoToLevel(1);   // demonstration: refused if not homed or busy
+        else if (strcmp(cmd, "level2") == 0) motorGoToLevel(2);
+        else if (strcmp(cmd, "level3") == 0) motorGoToLevel(3);
         Serial.printf("motor command: %s\n", cmd);
       }
     }
@@ -677,7 +844,7 @@ static void recordTick() {
   Reading r = buildRecord(nowEpoch());
   beginCycle();
   ringPush(r);
-  uploadPending();
+  if (uploadTaskHandle) xTaskNotifyGive(uploadTaskHandle);   // upload task sends it; this returns at once
 }
 
 void setup() {
@@ -725,6 +892,10 @@ void setup() {
   motorInit();
 
   pumpInit();                       // pump starts off
+
+  // Network work runs in its own task on core 0, so sampling on core 1 never waits on HTTP
+  alertQueue = xQueueCreate(8, sizeof(AlertMsg));
+  xTaskCreatePinnedToCore(uploadTask, "upload", 12288, nullptr, 1, &uploadTaskHandle, 0);
 
   nextTickMs = millis() + 5000UL;   // first record a few seconds after boot; aligned once NTP syncs
   beginCycle();
@@ -796,26 +967,6 @@ void loop() {
   }
 
   motorService();   // level sequence and homing messages
-
-  // Tell the VM where the camera is: "Camera located at level N" or "... at base".
-  // Only when the camera is still and homed, and only when the level changes.
-  // The change is remembered only after the VM accepts the message, so a failed send is retried.
-  {
-    static int lastReportedLevel = -2;   // -2 = nothing sent yet
-    static unsigned long lastLevelCheck = 0;
-    if (millis() - lastLevelCheck >= 1000 && !motorIsMoving() && motorIsHomed() && online()) {
-      lastLevelCheck = millis();
-      int lvl = motorLevel();            // 1..3, or 0 = base (between levels)
-      if (lvl != lastReportedLevel) {
-        char msg[48];
-        if (lvl == 0) snprintf(msg, sizeof msg, "Camera located at base");
-        else          snprintf(msg, sizeof msg, "Camera located at level %d", lvl);
-        int code = sendProblem("lead_screw", msg);
-        Serial.printf("lead: %s (HTTP %d)\n", msg, code);
-        if (code >= 200 && code < 300) lastReportedLevel = lvl;
-      }
-    }
-  }
 
   // Debounced endstops: a change is printed and latched once the switch has settled
   endstopService();
